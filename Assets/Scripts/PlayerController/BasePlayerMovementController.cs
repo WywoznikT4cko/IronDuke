@@ -19,6 +19,12 @@ public class BasePlayerController : MonoBehaviour
     public float crouchingHeight = 1.0f;
     public float airborneSpeedOffset = 0.7f;
 
+    [Header("Movement smoothing")]
+    public float groundAcceleration = 60.0f;
+    public float groundDeceleration = 80.0f;
+    public float speedChangeRate = 30.0f;
+    public float crouchTransitionSpeed = 10.0f;
+
 
     [Header("Player states and movement modes")]
 
@@ -41,6 +47,7 @@ public class BasePlayerController : MonoBehaviour
 
     public float gravity = -20.0f;
     public Transform cameraTransform;
+    public LayerMask ceilingMask;
 
     private float standingCameraY;
     private Vector3 baseCameraTransform; // maybe move those to camera control handler?
@@ -50,6 +57,15 @@ public class BasePlayerController : MonoBehaviour
     private Vector3 currentVelocity;
     private float baseStandingHeight;
     private Vector3 baseStandingCenter;
+
+    private float targetMoveSpeed;
+    private float targetHeight;
+    private Vector3 groundVelocity;
+
+
+    private bool sprintHeld = false;
+    private bool crouchHeld = false;
+
 
 
     private void Awake()
@@ -61,6 +77,10 @@ public class BasePlayerController : MonoBehaviour
 
         baseStandingHeight = controller.height;
         baseStandingCenter = controller.center;
+
+        targetMoveSpeed = baseMoveSpeed;
+        currentMoveSpeed = baseMoveSpeed;
+        targetHeight = baseStandingHeight;
 
     }
 
@@ -94,6 +114,10 @@ public class BasePlayerController : MonoBehaviour
 
     void Update()
     {
+        UpdateMovementMode();
+        currentMoveSpeed = Mathf.MoveTowards(currentMoveSpeed, targetMoveSpeed, speedChangeRate * Time.deltaTime); //movement speed jump smoothing
+        
+        UpdateCrouchHeight();
         StateMachine();
     }
 
@@ -106,27 +130,29 @@ public class BasePlayerController : MonoBehaviour
         playerState = newState;
     }
 
-    private void ChangeMovementMode(MovementModes newMode) // TODO: lerp this shit to smooth out the movement
+    private void ChangeMovementMode(MovementModes newMode)
     {
         movementMode = newMode;
 
         switch (movementMode)
         {
             case MovementModes.NONE:
-                currentMoveSpeed = baseMoveSpeed;
+                targetMoveSpeed = baseMoveSpeed;
+                targetHeight = baseStandingHeight;
                 break;
 
             case MovementModes.CROUCH:
+                targetHeight = crouchingHeight;
                 handleCrouching();
 
                 break;
 
             case MovementModes.SPRINT:
-                currentMoveSpeed = sprintMoveSpeed;
+                targetMoveSpeed = sprintMoveSpeed;
+                targetHeight = baseStandingHeight;
                 break;
 
         }
-
     }
 
     private void StateMachine()
@@ -144,11 +170,52 @@ public class BasePlayerController : MonoBehaviour
     }
 
 
+    void UpdateMovementMode()
+    {
+        bool wantsCrouch = false;
+
+        if (crouchHeld)
+        {
+            wantsCrouch = true;
+
+        }
+        else if (movementMode == MovementModes.CROUCH){
+
+            if (!CanStandUp())
+            {
+
+                wantsCrouch = true;
+            }
+        }
+
+        MovementModes desiredMovementMode;
+
+        if (wantsCrouch)
+        {
+            desiredMovementMode = MovementModes.CROUCH;
+        }
+        else if (sprintHeld)
+        {
+            desiredMovementMode = MovementModes.SPRINT;
+        }
+        else
+        {
+            desiredMovementMode = MovementModes.NONE;
+        }
+
+        if (desiredMovementMode != movementMode)
+        {
+
+            ChangeMovementMode(desiredMovementMode);
+        }
+    }
+
+
     void handleCrouching()
     {
-        currentMoveSpeed = crouchMoveSpeed;
+        targetMoveSpeed = crouchMoveSpeed;
 
-
+/*
         float height = crouchingHeight;
 
         float drop = baseStandingHeight - height;
@@ -159,22 +226,48 @@ public class BasePlayerController : MonoBehaviour
 
         controller.height = crouchingHeight;
         controller.center = baseStandingCenter - Vector3.up * (baseStandingHeight - height) / 2f;
+*/
 
     }
+
+    void UpdateCrouchHeight()
+    {
+        float height = Mathf.MoveTowards(controller.height, targetHeight, crouchTransitionSpeed * Time.deltaTime);
+        float drop = baseStandingHeight - height;
+
+        controller.height = height;
+        controller.center = baseStandingCenter - Vector3.up * drop / 2f;
+
+        Vector3 camPos = cameraTransform.localPosition;
+        camPos.y = standingCameraY - drop;
+        cameraTransform.localPosition = camPos;
+    }
+
+
+
     void HandleGrounded()
     {
         Vector2 moveInput = inputMapping.moveAction.action.ReadValue<Vector2>();
         Vector3 moveDirection = (transform.right * moveInput.x + transform.forward * moveInput.y).normalized;
 
+        Vector3 targetVelocity = moveDirection * currentMoveSpeed;
+
         Vector3 horizontal = new Vector3(currentVelocity.x, 0f, currentVelocity.z);
 
-        if (controller.isGrounded)
+        float rate = moveInput == Vector2.zero ? groundDeceleration : groundAcceleration;
+
+
+        groundVelocity = Vector3.MoveTowards(groundVelocity, targetVelocity, rate * Time.deltaTime);
+
+
+       /* if (controller.isGrounded)
         {
             horizontal = moveDirection * currentMoveSpeed;
         }
+       */
 
-        currentVelocity.x = horizontal.x;
-        currentVelocity.z = horizontal.z;
+        currentVelocity.x = groundVelocity.x;
+        currentVelocity.z = groundVelocity.z;
 
         HandleGravity();
 
@@ -232,14 +325,19 @@ public class BasePlayerController : MonoBehaviour
 
     void OnSprintInputPressed(InputAction.CallbackContext context)
     {
-        ChangeMovementMode(MovementModes.SPRINT);
+        sprintHeld = true;
+        //ChangeMovementMode(MovementModes.SPRINT);
 
     }
 
+
+
+    // ARE INPUTS HELD?? //
+
     void OnSprintInputCancelled(InputAction.CallbackContext context)
     {
-
-        ChangeMovementMode(MovementModes.NONE);
+        sprintHeld = false;
+       // ChangeMovementMode(MovementModes.NONE);
     }
 
     void OnJumpInputPressed(InputAction.CallbackContext context) // TODO: coyote time, jump buffering, corner correction?
@@ -254,19 +352,42 @@ public class BasePlayerController : MonoBehaviour
 
     void OnCrouchInputHold(InputAction.CallbackContext context)
     {
-        ChangeMovementMode(MovementModes.CROUCH);
+        crouchHeld = true;
+        //ChangeMovementMode(MovementModes.CROUCH);
 
     }
 
 
-    void OnCrouchInputCancelled(InputAction.CallbackContext context) // TODO: raycast up to determine if the player can actually stand up
+    void OnCrouchInputCancelled(InputAction.CallbackContext context)
     {
+
+        crouchHeld = false;
+
+        /*if (!CanStandUp()) 
+        {
+            Debug.Log("Ceiling cast failed!");
+            return;
+        }
+
         ChangeMovementMode(MovementModes.NONE);
 
 
-        controller.height = baseStandingHeight;
-        controller.center = baseStandingCenter;
+        targetHeight = baseStandingHeight;
+        //controller.center = baseStandingCenter;
         cameraTransform.localPosition = baseCameraTransform;
+        */
 
     }
+
+    private bool CanStandUp()
+    {
+        float raycastRadius = controller.radius * 0.95f;
+
+        Vector3 feet = transform.position + baseStandingCenter - Vector3.up * (baseStandingHeight / 2f);
+        Vector3 bottom = feet + Vector3.up * (controller.radius + 0.05f);
+        Vector3 top = feet + Vector3.up * (baseStandingHeight - controller.radius);
+
+        return !Physics.CheckCapsule(bottom, top, raycastRadius, ceilingMask, QueryTriggerInteraction.Ignore);
+    }
+
 }
